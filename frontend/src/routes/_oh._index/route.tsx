@@ -1,56 +1,171 @@
+import {
+  ClientActionFunctionArgs,
+  ClientLoaderFunctionArgs,
+  json,
+  redirect,
+  useLoaderData,
+  useRouteLoaderData,
+} from "@remix-run/react";
 import React from "react";
-import { useDispatch } from "react-redux";
-import posthog from "posthog-js";
-import { setImportedProjectZip } from "#/state/initial-query-slice";
-import { convertZipToBase64 } from "#/utils/convert-zip-to-base64";
-import { useGitHubUser } from "#/hooks/query/use-github-user";
-import { useGitHubAuthUrl } from "#/hooks/use-github-auth-url";
-import { useConfig } from "#/hooks/query/use-config";
-import { ImportProjectSuggestionBox } from "../../components/features/suggestions/import-project-suggestion-box";
-import { GitHubRepositoriesSuggestionBox } from "#/components/features/github/github-repositories-suggestion-box";
-import { HeroHeading } from "#/components/shared/hero-heading";
-import { TaskForm } from "#/components/shared/task-form";
+import { SuggestionBox } from "./suggestion-box";
+import { TaskForm } from "./task-form";
+import { HeroHeading } from "./hero-heading";
+import { GitHubRepositorySelector } from "./github-repo-selector";
+import {
+  isGitHubErrorReponse,
+  retrieveAllGitHubUserRepositories,
+} from "#/api/github";
+import ModalButton from "#/components/buttons/ModalButton";
+import GitHubLogo from "#/assets/branding/github-logo.svg?react";
+import { ConnectToGitHubModal } from "#/components/modals/connect-to-github-modal";
+import { ModalBackdrop } from "#/components/modals/modal-backdrop";
+import store from "#/store";
+import { setInitialQuery } from "#/state/initial-query-slice";
+import { clientLoader as rootClientLoader } from "#/routes/_oh";
+import OpenHands from "#/api/open-hands";
 
-function Home() {
-  const dispatch = useDispatch();
-  const formRef = React.useRef<HTMLFormElement>(null);
+interface GitHubAuthProps {
+  onConnectToGitHub: () => void;
+  repositories: GitHubRepository[];
+  isLoggedIn: boolean;
+}
 
-  const { data: config } = useConfig();
-  const { data: user } = useGitHubUser();
-
-  const gitHubAuthUrl = useGitHubAuthUrl({
-    appMode: config?.APP_MODE || null,
-    gitHubClientId: config?.GITHUB_CLIENT_ID || null,
-  });
+function GitHubAuth({
+  onConnectToGitHub,
+  repositories,
+  isLoggedIn,
+}: GitHubAuthProps) {
+  if (isLoggedIn) {
+    return <GitHubRepositorySelector repositories={repositories} />;
+  }
 
   return (
-    <div className="bg-base-secondary h-full rounded-xl flex flex-col items-center justify-center relative overflow-y-auto px-2">
-      <HeroHeading />
-      <div className="flex flex-col gap-8 w-full md:w-[600px] items-center">
-        <div className="flex flex-col gap-2 w-full">
-          <TaskForm ref={formRef} />
-        </div>
+    <ModalButton
+      text="Connect to GitHub"
+      icon={<GitHubLogo width={20} height={20} />}
+      className="bg-[#791B80] w-full"
+      onClick={onConnectToGitHub}
+    />
+  );
+}
 
-        <div className="flex gap-4 w-full flex-col md:flex-row">
-          <GitHubRepositoriesSuggestionBox
-            handleSubmit={() => formRef.current?.requestSubmit()}
-            gitHubAuthUrl={gitHubAuthUrl}
-            user={user || null}
+export const clientLoader = async ({ request }: ClientLoaderFunctionArgs) => {
+  let isSaas = false;
+  let githubClientId: string | null = null;
+
+  try {
+    const config = await OpenHands.getConfig();
+    isSaas = config.APP_MODE === "saas";
+    githubClientId = config.GITHUB_CLIENT_ID;
+  } catch (error) {
+    isSaas = false;
+    githubClientId = null;
+  }
+
+  const token = localStorage.getItem("token");
+  if (token) return redirect("/app");
+
+  const ghToken = localStorage.getItem("ghToken");
+  let repositories: GitHubRepository[] = [];
+  if (ghToken) {
+    const data = await retrieveAllGitHubUserRepositories(ghToken);
+    if (!isGitHubErrorReponse(data)) {
+      repositories = data;
+    }
+  }
+
+  let githubAuthUrl: string | null = null;
+  if (isSaas) {
+    const requestUrl = new URL(request.url);
+    const redirectUri = `${requestUrl.origin}/oauth/github/callback`;
+    githubAuthUrl = `https://github.com/login/oauth/authorize?client_id=${githubClientId}&redirect_uri=${encodeURIComponent(redirectUri)}&scope=repo,user,workflow`;
+  }
+
+  return json({ repositories, githubAuthUrl });
+};
+
+export const clientAction = async ({ request }: ClientActionFunctionArgs) => {
+  const formData = await request.formData();
+  const q = formData.get("q")?.toString();
+  if (q) store.dispatch(setInitialQuery(q));
+
+  return redirect("/app");
+};
+
+function Home() {
+  const rootData = useRouteLoaderData<typeof rootClientLoader>("routes/_oh");
+  const { repositories, githubAuthUrl } = useLoaderData<typeof clientLoader>();
+  const [connectToGitHubModalOpen, setConnectToGitHubModalOpen] =
+    React.useState(false);
+  const [importedFile, setImportedFile] = React.useState<File | null>(null);
+
+  const handleConnectToGitHub = () => {
+    if (githubAuthUrl) {
+      window.location.href = githubAuthUrl;
+    } else {
+      setConnectToGitHubModalOpen(true);
+    }
+  };
+
+  return (
+    <div className="bg-root-secondary h-full rounded-xl flex flex-col items-center justify-center relative overflow-y-auto">
+      <HeroHeading />
+      <div className="flex flex-col gap-16 w-[600px] items-center">
+        <div className="flex flex-col gap-2 w-full">
+          <TaskForm importedProjectZip={importedFile} />
+        </div>
+        <div className="flex gap-4 w-full">
+          <SuggestionBox
+            title="Open a Repo"
+            content={
+              <GitHubAuth
+                isLoggedIn={
+                  !!rootData?.user && !isGitHubErrorReponse(rootData.user)
+                }
+                repositories={repositories}
+                onConnectToGitHub={handleConnectToGitHub}
+              />
+            }
           />
-          <ImportProjectSuggestionBox
-            onChange={async (event) => {
-              if (event.target.files) {
-                const zip = event.target.files[0];
-                dispatch(setImportedProjectZip(await convertZipToBase64(zip)));
-                posthog.capture("zip_file_uploaded");
-                formRef.current?.requestSubmit();
-              } else {
-                // TODO: handle error
-              }
-            }}
+          <SuggestionBox
+            title={importedFile ? "Project Loaded" : "+ Import Project"}
+            content={
+              importedFile?.name ?? (
+                <label
+                  htmlFor="import-project"
+                  className="w-full flex justify-center"
+                >
+                  <span className="border-2 border-dashed border-neutral-600 rounded px-2 py-1 cursor-pointer">
+                    Upload a .zip
+                  </span>
+                  <input
+                    hidden
+                    type="file"
+                    accept="application/zip"
+                    id="import-project"
+                    multiple={false}
+                    onChange={(event) => {
+                      if (event.target.files) {
+                        const zip = event.target.files[0];
+                        setImportedFile(zip);
+                      } else {
+                        // TODO: handle error
+                      }
+                    }}
+                  />
+                </label>
+              )
+            }
           />
         </div>
       </div>
+      {connectToGitHubModalOpen && (
+        <ModalBackdrop onClose={() => setConnectToGitHubModalOpen(false)}>
+          <ConnectToGitHubModal
+            onClose={() => setConnectToGitHubModalOpen(false)}
+          />
+        </ModalBackdrop>
+      )}
     </div>
   );
 }
