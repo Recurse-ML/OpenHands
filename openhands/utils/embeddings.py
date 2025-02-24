@@ -4,7 +4,6 @@ import os
 from joblib import Parallel, delayed
 
 from openhands.core.config import LLMConfig
-from openhands.core.logger import openhands_logger as logger
 
 try:
     # check if those we need later are available using importlib
@@ -90,9 +89,7 @@ class EmbeddingsLoader:
 
             return OpenAIEmbedding(
                 model='text-embedding-ada-002',
-                api_key=llm_config.api_key.get_secret_value()
-                if llm_config.api_key
-                else None,
+                api_key=llm_config.api_key,
             )
         elif strategy == 'azureopenai':
             from llama_index.embeddings.azure_openai import AzureOpenAIEmbedding
@@ -100,17 +97,9 @@ class EmbeddingsLoader:
             return AzureOpenAIEmbedding(
                 model='text-embedding-ada-002',
                 deployment_name=llm_config.embedding_deployment_name,
-                api_key=llm_config.api_key.get_secret_value()
-                if llm_config.api_key
-                else None,
+                api_key=llm_config.api_key,
                 azure_endpoint=llm_config.base_url,
                 api_version=llm_config.api_version,
-            )
-        elif strategy == 'voyage':
-            from llama_index.embeddings.voyageai import VoyageEmbedding
-
-            return VoyageEmbedding(
-                model_name='voyage-code-3',
             )
         elif (strategy is not None) and (strategy.lower() == 'none'):
             # TODO: this works but is not elegant enough. The incentive is when
@@ -136,7 +125,7 @@ class EmbeddingsLoader:
                 device = 'mps'
             else:
                 device = 'cpu'
-                os.environ['CUDA_VISIBLE_DEVICES'] = ''
+                os.environ['CUDA_VISIBLE_DEVICE'] = ''
                 os.environ['PYTORCH_FORCE_CPU'] = (
                     '1'  # try to force CPU to avoid errors
                 )
@@ -150,7 +139,7 @@ class EmbeddingsLoader:
                 torch.backends.mps.is_built = False
 
             # the device being used
-            logger.debug(f'Using device for embeddings: {device}')
+            print(f'Using device for embeddings: {device}')
 
             return local_embed_model
 
