@@ -7,26 +7,20 @@ NOTE: this will be executed inside the docker sandbox.
 
 import argparse
 import asyncio
-import base64
-import mimetypes
+import io
 import os
 import shutil
 import tempfile
 import time
-import traceback
 from contextlib import asynccontextmanager
 from pathlib import Path
 from zipfile import ZipFile
 
 from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.security import APIKeyHeader
-from openhands_aci.editor.editor import OHEditor
-from openhands_aci.editor.exceptions import ToolError
-from openhands_aci.editor.results import ToolResult
 from pydantic import BaseModel
-from starlette.background import BackgroundTask
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from uvicorn import run
 
@@ -36,16 +30,14 @@ from openhands.events.action import (
     BrowseInteractiveAction,
     BrowseURLAction,
     CmdRunAction,
-    FileEditAction,
     FileReadAction,
     FileWriteAction,
     IPythonRunCellAction,
 )
-from openhands.events.event import FileEditSource, FileReadSource
 from openhands.events.observation import (
     CmdOutputObservation,
     ErrorObservation,
-    FileEditObservation,
+    FatalErrorObservation,
     FileReadObservation,
     FileWriteObservation,
     IPythonRunCellObservation,
@@ -54,13 +46,15 @@ from openhands.events.observation import (
 from openhands.events.serialization import event_from_dict, event_to_dict
 from openhands.runtime.browser import browse
 from openhands.runtime.browser.browser_env import BrowserEnv
-from openhands.runtime.plugins import ALL_PLUGINS, JupyterPlugin, Plugin, VSCodePlugin
+from openhands.runtime.plugins import (
+    ALL_PLUGINS,
+    JupyterPlugin,
+    Plugin,
+)
 from openhands.runtime.utils.bash import BashSession
 from openhands.runtime.utils.files import insert_lines, read_lines
-from openhands.runtime.utils.memory_monitor import MemoryMonitor
 from openhands.runtime.utils.runtime_init import init_user_and_working_directory
-from openhands.runtime.utils.system_stats import get_system_stats
-from openhands.utils.async_utils import call_sync_from_async, wait_all
+from openhands.utils.async_utils import wait_all
 
 
 class ActionRequest(BaseModel):
@@ -68,6 +62,9 @@ class ActionRequest(BaseModel):
 
 
 ROOT_GID = 0
+INIT_COMMANDS = [
+    'git config --global user.name "openhands" && git config --global user.email "openhands@all-hands.dev" && alias git="git --no-pager"',
+]
 
 SESSION_API_KEY = os.environ.get('SESSION_API_KEY')
 api_key_header = APIKeyHeader(name='X-Session-API-Key', auto_error=False)
@@ -77,58 +74,6 @@ def verify_api_key(api_key: str = Depends(api_key_header)):
     if SESSION_API_KEY and api_key != SESSION_API_KEY:
         raise HTTPException(status_code=403, detail='Invalid API Key')
     return api_key
-
-
-def _execute_file_editor(
-    editor: OHEditor,
-    command: str,
-    path: str,
-    file_text: str | None = None,
-    view_range: list[int] | None = None,
-    old_str: str | None = None,
-    new_str: str | None = None,
-    insert_line: int | None = None,
-    enable_linting: bool = False,
-) -> str:
-    """Execute file editor command and handle exceptions.
-
-    Args:
-        editor: The OHEditor instance
-        command: Editor command to execute
-        path: File path
-        file_text: Optional file text content
-        view_range: Optional view range tuple (start, end)
-        old_str: Optional string to replace
-        new_str: Optional replacement string
-        insert_line: Optional line number for insertion
-        enable_linting: Whether to enable linting
-
-    Returns:
-        str: Result string from the editor operation
-    """
-    result: ToolResult | None = None
-    try:
-        result = editor(
-            command=command,
-            path=path,
-            file_text=file_text,
-            view_range=view_range,
-            old_str=old_str,
-            new_str=new_str,
-            insert_line=insert_line,
-            enable_linting=enable_linting,
-        )
-    except ToolError as e:
-        result = ToolResult(error=e.message)
-
-    if result.error:
-        return f'ERROR:\n{result.error}'
-
-    if not result.output:
-        logger.warning(f'No output from file_editor for {path}')
-        return ''
-
-    return result.output
 
 
 class ActionExecutor:
@@ -145,67 +90,36 @@ class ActionExecutor:
         browsergym_eval_env: str | None,
     ) -> None:
         self.plugins_to_load = plugins_to_load
-        self._initial_cwd = work_dir
+        self._initial_pwd = work_dir
         self.username = username
         self.user_id = user_id
         _updated_user_id = init_user_and_working_directory(
-            username=username, user_id=self.user_id, initial_cwd=work_dir
+            username=username, user_id=self.user_id, initial_pwd=work_dir
         )
         if _updated_user_id is not None:
             self.user_id = _updated_user_id
 
-        self.bash_session: BashSession | None = None
+        self.bash_session = BashSession(
+            work_dir=work_dir,
+            username=username,
+        )
+
         self.lock = asyncio.Lock()
         self.plugins: dict[str, Plugin] = {}
-        self.file_editor = OHEditor()
         self.browser = BrowserEnv(browsergym_eval_env)
         self.start_time = time.time()
         self.last_execution_time = self.start_time
-        self._initialized = False
-
-        self.max_memory_gb: int | None = None
-        if _override_max_memory_gb := os.environ.get('RUNTIME_MAX_MEMORY_GB', None):
-            self.max_memory_gb = int(_override_max_memory_gb)
-            logger.info(
-                f'Setting max memory to {self.max_memory_gb}GB (according to the RUNTIME_MAX_MEMORY_GB environment variable)'
-            )
-        else:
-            logger.info('No max memory limit set, using all available system memory')
-
-        self.memory_monitor = MemoryMonitor(
-            enable=os.environ.get('RUNTIME_MEMORY_MONITOR', 'False').lower()
-            in ['true', '1', 'yes']
-        )
-        self.memory_monitor.start_monitoring()
 
     @property
-    def initial_cwd(self):
-        return self._initial_cwd
+    def initial_pwd(self):
+        return self._initial_pwd
 
     async def ainit(self):
-        # bash needs to be initialized first
-        logger.debug('Initializing bash session')
-        self.bash_session = BashSession(
-            work_dir=self._initial_cwd,
-            username=self.username,
-            no_change_timeout_seconds=int(
-                os.environ.get('NO_CHANGE_TIMEOUT_SECONDS', 30)
-            ),
-            max_memory_mb=self.max_memory_gb * 1024 if self.max_memory_gb else None,
-        )
-        self.bash_session.initialize()
-        logger.debug('Bash session initialized')
-
-        await wait_all(
-            (self._init_plugin(plugin) for plugin in self.plugins_to_load),
-            timeout=30,
-        )
-        logger.debug('All plugins initialized')
+        await wait_all(self._init_plugin(plugin) for plugin in self.plugins_to_load)
 
         # This is a temporary workaround
         # TODO: refactor AgentSkills to be part of JupyterPlugin
         # AFTER ServerRuntime is deprecated
-        logger.debug('Initializing AgentSkills')
         if 'agent_skills' in self.plugins and 'jupyter' in self.plugins:
             obs = await self.run_ipython(
                 IPythonRunCellAction(
@@ -214,17 +128,10 @@ class ActionExecutor:
             )
             logger.debug(f'AgentSkills initialized: {obs}')
 
-        logger.debug('Initializing bash commands')
         await self._init_bash_commands()
         logger.debug('Runtime client initialized.')
-        self._initialized = True
-
-    @property
-    def initialized(self) -> bool:
-        return self._initialized
 
     async def _init_plugin(self, plugin: Plugin):
-        assert self.bash_session is not None
         await plugin.initialize(self.username)
         self.plugins[plugin.name] = plugin
         logger.debug(f'Initializing plugin: {plugin.name}')
@@ -232,20 +139,15 @@ class ActionExecutor:
         if isinstance(plugin, JupyterPlugin):
             await self.run_ipython(
                 IPythonRunCellAction(
-                    code=f'import os; os.chdir("{self.bash_session.cwd}")'
+                    code=f'import os; os.chdir("{self.bash_session.pwd}")'
                 )
             )
 
     async def _init_bash_commands(self):
-        INIT_COMMANDS = [
-            'git config --file ./.git_config user.name "openhands" && git config --file ./.git_config user.email "openhands@all-hands.dev" && alias git="git --no-pager" && export GIT_CONFIG=$(pwd)/.git_config'
-            if os.environ.get('LOCAL_RUNTIME_MODE') == '1'
-            else 'git config --global user.name "openhands" && git config --global user.email "openhands@all-hands.dev" && alias git="git --no-pager"'
-        ]
         logger.debug(f'Initializing by running {len(INIT_COMMANDS)} bash commands...')
         for command in INIT_COMMANDS:
             action = CmdRunAction(command=command)
-            action.set_hard_timeout(300)
+            action.timeout = 300
             logger.debug(f'Executing init command: {command}')
             obs = await self.run(action)
             assert isinstance(obs, CmdOutputObservation)
@@ -253,52 +155,48 @@ class ActionExecutor:
                 f'Init command outputs (exit code: {obs.exit_code}): {obs.content}'
             )
             assert obs.exit_code == 0
+
         logger.debug('Bash init commands completed')
 
     async def run_action(self, action) -> Observation:
-        async with self.lock:
-            action_type = action.action
-            logger.debug(f'Running action:\n{action}')
-            observation = await getattr(self, action_type)(action)
-            logger.debug(f'Action output:\n{observation}')
-            return observation
+        action_type = action.action
+        logger.debug(f'Running action:\n{action}')
+        observation = await getattr(self, action_type)(action)
+        logger.debug(f'Action output:\n{observation}')
+        return observation
 
     async def run(
         self, action: CmdRunAction
-    ) -> CmdOutputObservation | ErrorObservation:
-        assert self.bash_session is not None
-        obs = await call_sync_from_async(self.bash_session.execute, action)
-        return obs
+    ) -> CmdOutputObservation | FatalErrorObservation:
+        return self.bash_session.run(action)
 
     async def run_ipython(self, action: IPythonRunCellAction) -> Observation:
-        assert self.bash_session is not None
         if 'jupyter' in self.plugins:
             _jupyter_plugin: JupyterPlugin = self.plugins['jupyter']  # type: ignore
             # This is used to make AgentSkills in Jupyter aware of the
             # current working directory in Bash
-            jupyter_cwd = getattr(self, '_jupyter_cwd', None)
-            if self.bash_session.cwd != jupyter_cwd:
+            jupyter_pwd = getattr(self, '_jupyter_pwd', None)
+            if self.bash_session.pwd != jupyter_pwd:
                 logger.debug(
-                    f'{self.bash_session.cwd} != {jupyter_cwd} -> reset Jupyter PWD'
+                    f'{self.bash_session.pwd} != {jupyter_pwd} -> reset Jupyter PWD'
                 )
-                reset_jupyter_cwd_code = (
-                    f'import os; os.chdir("{self.bash_session.cwd}")'
+                reset_jupyter_pwd_code = (
+                    f'import os; os.chdir("{self.bash_session.pwd}")'
                 )
-                _aux_action = IPythonRunCellAction(code=reset_jupyter_cwd_code)
+                _aux_action = IPythonRunCellAction(code=reset_jupyter_pwd_code)
                 _reset_obs: IPythonRunCellObservation = await _jupyter_plugin.run(
                     _aux_action
                 )
                 logger.debug(
-                    f'Changed working directory in IPython to: {self.bash_session.cwd}. Output: {_reset_obs}'
+                    f'Changed working directory in IPython to: {self.bash_session.pwd}. Output: {_reset_obs}'
                 )
-                self._jupyter_cwd = self.bash_session.cwd
+                self._jupyter_pwd = self.bash_session.pwd
 
             obs: IPythonRunCellObservation = await _jupyter_plugin.run(action)
             obs.content = obs.content.rstrip()
-
             if action.include_extra:
                 obs.content += (
-                    f'\n[Jupyter current working directory: {self.bash_session.cwd}]'
+                    f'\n[Jupyter current working directory: {self.bash_session.pwd}]'
                 )
                 obs.content += f'\n[Jupyter Python interpreter: {_jupyter_plugin.python_interpreter_path}]'
             return obs
@@ -314,53 +212,11 @@ class ActionExecutor:
         return str(filepath)
 
     async def read(self, action: FileReadAction) -> Observation:
-        assert self.bash_session is not None
-        if action.impl_source == FileReadSource.OH_ACI:
-            result_str = _execute_file_editor(
-                self.file_editor,
-                command='view',
-                path=action.path,
-                view_range=action.view_range,
-            )
-
-            return FileReadObservation(
-                content=result_str,
-                path=action.path,
-                impl_source=FileReadSource.OH_ACI,
-            )
-
         # NOTE: the client code is running inside the sandbox,
         # so there's no need to check permission
-        working_dir = self.bash_session.cwd
+        working_dir = self.bash_session.workdir
         filepath = self._resolve_path(action.path, working_dir)
         try:
-            if filepath.lower().endswith(('.png', '.jpg', '.jpeg', '.bmp', '.gif')):
-                with open(filepath, 'rb') as file:
-                    image_data = file.read()
-                    encoded_image = base64.b64encode(image_data).decode('utf-8')
-                    mime_type, _ = mimetypes.guess_type(filepath)
-                    if mime_type is None:
-                        mime_type = 'image/png'  # default to PNG if mime type cannot be determined
-                    encoded_image = f'data:{mime_type};base64,{encoded_image}'
-
-                return FileReadObservation(path=filepath, content=encoded_image)
-            elif filepath.lower().endswith('.pdf'):
-                with open(filepath, 'rb') as file:
-                    pdf_data = file.read()
-                    encoded_pdf = base64.b64encode(pdf_data).decode('utf-8')
-                    encoded_pdf = f'data:application/pdf;base64,{encoded_pdf}'
-                return FileReadObservation(path=filepath, content=encoded_pdf)
-            elif filepath.lower().endswith(('.mp4', '.webm', '.ogg')):
-                with open(filepath, 'rb') as file:
-                    video_data = file.read()
-                    encoded_video = base64.b64encode(video_data).decode('utf-8')
-                    mime_type, _ = mimetypes.guess_type(filepath)
-                    if mime_type is None:
-                        mime_type = 'video/mp4'  # default to MP4 if MIME type cannot be determined
-                    encoded_video = f'data:{mime_type};base64,{encoded_video}'
-
-                return FileReadObservation(path=filepath, content=encoded_video)
-
             with open(filepath, 'r', encoding='utf-8') as file:
                 lines = read_lines(file.readlines(), action.start, action.end)
         except FileNotFoundError:
@@ -378,79 +234,59 @@ class ActionExecutor:
         return FileReadObservation(path=filepath, content=code_view)
 
     async def write(self, action: FileWriteAction) -> Observation:
-        assert self.bash_session is not None
-        working_dir = self.bash_session.cwd
+        working_dir = self.bash_session.workdir
         filepath = self._resolve_path(action.path, working_dir)
 
         insert = action.content.split('\n')
-        if not os.path.exists(os.path.dirname(filepath)):
-            os.makedirs(os.path.dirname(filepath))
-
-        file_exists = os.path.exists(filepath)
-        if file_exists:
-            file_stat = os.stat(filepath)
-        else:
-            file_stat = None
-
-        mode = 'w' if not file_exists else 'r+'
         try:
-            with open(filepath, mode, encoding='utf-8') as file:
-                if mode != 'w':
-                    all_lines = file.readlines()
-                    new_file = insert_lines(insert, all_lines, action.start, action.end)
-                else:
-                    new_file = [i + '\n' for i in insert]
+            if not os.path.exists(os.path.dirname(filepath)):
+                os.makedirs(os.path.dirname(filepath))
 
-                file.seek(0)
-                file.writelines(new_file)
-                file.truncate()
-
-        except FileNotFoundError:
-            return ErrorObservation(f'File not found: {filepath}')
-        except IsADirectoryError:
-            return ErrorObservation(
-                f'Path is a directory: {filepath}. You can only write to files'
-            )
-        except UnicodeDecodeError:
-            return ErrorObservation(f'File could not be decoded as utf-8: {filepath}')
-
-        # Attempt to handle file permissions
-        try:
+            file_exists = os.path.exists(filepath)
             if file_exists:
-                assert file_stat is not None
-                # restore the original file permissions if the file already exists
-                os.chmod(filepath, file_stat.st_mode)
-                os.chown(filepath, file_stat.st_uid, file_stat.st_gid)
+                file_stat = os.stat(filepath)
             else:
-                # set the new file permissions if the file is new
-                os.chmod(filepath, 0o664)
-                os.chown(filepath, self.user_id, self.user_id)
-        except PermissionError as e:
-            return ErrorObservation(
-                f'File {filepath} written, but failed to change ownership and permissions: {e}'
-            )
+                file_stat = None
+
+            mode = 'w' if not file_exists else 'r+'
+            try:
+                with open(filepath, mode, encoding='utf-8') as file:
+                    if mode != 'w':
+                        all_lines = file.readlines()
+                        new_file = insert_lines(
+                            insert, all_lines, action.start, action.end
+                        )
+                    else:
+                        new_file = [i + '\n' for i in insert]
+
+                    file.seek(0)
+                    file.writelines(new_file)
+                    file.truncate()
+
+                # Handle file permissions
+                if file_exists:
+                    assert file_stat is not None
+                    # restore the original file permissions if the file already exists
+                    os.chmod(filepath, file_stat.st_mode)
+                    os.chown(filepath, file_stat.st_uid, file_stat.st_gid)
+                else:
+                    # set the new file permissions if the file is new
+                    os.chmod(filepath, 0o664)
+                    os.chown(filepath, self.user_id, self.user_id)
+
+            except FileNotFoundError:
+                return ErrorObservation(f'File not found: {filepath}')
+            except IsADirectoryError:
+                return ErrorObservation(
+                    f'Path is a directory: {filepath}. You can only write to files'
+                )
+            except UnicodeDecodeError:
+                return ErrorObservation(
+                    f'File could not be decoded as utf-8: {filepath}'
+                )
+        except PermissionError:
+            return ErrorObservation(f'Malformed paths not permitted: {filepath}')
         return FileWriteObservation(content='', path=filepath)
-
-    async def edit(self, action: FileEditAction) -> Observation:
-        assert action.impl_source == FileEditSource.OH_ACI
-        result_str = _execute_file_editor(
-            self.file_editor,
-            command=action.command,
-            path=action.path,
-            file_text=action.file_text,
-            old_str=action.old_str,
-            new_str=action.new_str,
-            insert_line=action.insert_line,
-            enable_linting=False,
-        )
-
-        return FileEditObservation(
-            content=result_str,
-            path=action.path,
-            old_content=action.old_str,
-            new_content=action.new_str,
-            impl_source=FileEditSource.OH_ACI,
-        )
 
     async def browse(self, action: BrowseURLAction) -> Observation:
         return await browse(action, self.browser)
@@ -459,9 +295,7 @@ class ActionExecutor:
         return await browse(action, self.browser)
 
     def close(self):
-        self.memory_monitor.stop_monitoring()
-        if self.bash_session is not None:
-            self.bash_session.close()
+        self.bash_session.close()
         self.browser.close()
 
 
@@ -516,13 +350,17 @@ if __name__ == '__main__':
         logger.exception('Unhandled exception occurred:')
         return JSONResponse(
             status_code=500,
-            content={'detail': 'An unexpected error occurred. Please try again later.'},
+            content={
+                'message': 'An unexpected error occurred. Please try again later.'
+            },
         )
 
     @app.exception_handler(StarletteHTTPException)
     async def http_exception_handler(request: Request, exc: StarletteHTTPException):
         logger.error(f'HTTP exception occurred: {exc.detail}')
-        return JSONResponse(status_code=exc.status_code, content={'detail': exc.detail})
+        return JSONResponse(
+            status_code=exc.status_code, content={'message': exc.detail}
+        )
 
     @app.exception_handler(RequestValidationError)
     async def validation_exception_handler(
@@ -531,8 +369,15 @@ if __name__ == '__main__':
         logger.error(f'Validation error occurred: {exc}')
         return JSONResponse(
             status_code=422,
-            content={'detail': 'Invalid request parameters', 'errors': exc.errors()},
+            content={'message': 'Invalid request parameters', 'details': exc.errors()},
         )
+
+    @app.middleware('http')
+    async def one_request_at_a_time(request: Request, call_next):
+        assert client is not None
+        async with client.lock:
+            response = await call_next(request)
+        return response
 
     @app.middleware('http')
     async def authenticate_requests(request: Request, call_next):
@@ -550,14 +395,7 @@ if __name__ == '__main__':
         current_time = time.time()
         uptime = current_time - client.start_time
         idle_time = current_time - client.last_execution_time
-
-        response = {
-            'uptime': uptime,
-            'idle_time': idle_time,
-            'resources': get_system_stats(),
-        }
-        logger.info('Server info endpoint response: %s', response)
-        return response
+        return {'uptime': uptime, 'idle_time': idle_time}
 
     @app.post('/execute_action')
     async def execute_action(action_request: ActionRequest):
@@ -570,11 +408,10 @@ if __name__ == '__main__':
             observation = await client.run_action(action)
             return event_to_dict(observation)
         except Exception as e:
-            logger.error(f'Error while running /execute_action: {str(e)}')
-            raise HTTPException(
-                status_code=500,
-                detail=traceback.format_exc(),
+            logger.error(
+                f'Error processing command: {str(e)}', exc_info=True, stack_info=True
             )
+            raise HTTPException(status_code=500, detail=str(e))
 
     @app.post('/upload_file')
     async def upload_file(
@@ -631,7 +468,7 @@ if __name__ == '__main__':
             raise HTTPException(status_code=500, detail=str(e))
 
     @app.get('/download_files')
-    def download_file(path: str):
+    async def download_file(path: str):
         logger.debug('Downloading files')
         try:
             if not os.path.isabs(path):
@@ -642,7 +479,7 @@ if __name__ == '__main__':
             if not os.path.exists(path):
                 raise HTTPException(status_code=404, detail='File not found')
 
-            with tempfile.NamedTemporaryFile(suffix='.zip', delete=False) as temp_zip:
+            with tempfile.TemporaryFile() as temp_zip:
                 with ZipFile(temp_zip, 'w') as zipf:
                     for root, _, files in os.walk(path):
                         for file in files:
@@ -650,11 +487,15 @@ if __name__ == '__main__':
                             zipf.write(
                                 file_path, arcname=os.path.relpath(file_path, path)
                             )
-                return FileResponse(
-                    path=temp_zip.name,
+                temp_zip.seek(0)  # Rewind the file to the beginning after writing
+                content = temp_zip.read()
+                # Good for small to medium-sized files. For very large files, streaming directly from the
+                # file chunks may be more memory-efficient.
+                zip_stream = io.BytesIO(content)
+                return StreamingResponse(
+                    content=zip_stream,
                     media_type='application/zip',
-                    filename=f'{os.path.basename(path)}.zip',
-                    background=BackgroundTask(lambda: os.unlink(temp_zip.name)),
+                    headers={'Content-Disposition': f'attachment; filename={path}.zip'},
                 )
 
         except Exception as e:
@@ -662,22 +503,7 @@ if __name__ == '__main__':
 
     @app.get('/alive')
     async def alive():
-        if client is None or not client.initialized:
-            return {'status': 'not initialized'}
         return {'status': 'ok'}
-
-    # ================================
-    # VSCode-specific operations
-    # ================================
-
-    @app.get('/vscode/connection_token')
-    async def get_vscode_connection_token():
-        assert client is not None
-        if 'vscode' in client.plugins:
-            plugin: VSCodePlugin = client.plugins['vscode']  # type: ignore
-            return {'token': plugin.vscode_connection_token}
-        else:
-            return {'token': None}
 
     # ================================
     # File-specific operations for UI
@@ -713,11 +539,11 @@ if __name__ == '__main__':
 
         # Get the full path of the requested directory
         if path is None:
-            full_path = client.initial_cwd
+            full_path = client.initial_pwd
         elif os.path.isabs(path):
             full_path = path
         else:
-            full_path = os.path.join(client.initial_cwd, path)
+            full_path = os.path.join(client.initial_pwd, path)
 
         if not os.path.exists(full_path):
             # if user just removed a folder, prevent server error 500 in UI
@@ -758,7 +584,7 @@ if __name__ == '__main__':
             return sorted_entries
 
         except Exception as e:
-            logger.error(f'Error listing files: {e}')
+            logger.error(f'Error listing files: {e}', exc_info=True)
             return []
 
     logger.debug(f'Starting action execution API on port {args.port}')

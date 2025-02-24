@@ -2,14 +2,14 @@ import { createSlice, PayloadAction } from "@reduxjs/toolkit";
 
 type SliceState = {
   files: string[]; // base64 encoded images
-  initialPrompt: string | null;
+  initialQuery: string | null;
   selectedRepository: string | null;
   importedProjectZip: string | null; // base64 encoded zip
 };
 
 const initialState: SliceState = {
   files: [],
-  initialPrompt: null,
+  initialQuery: null,
   selectedRepository: null,
   importedProjectZip: null,
 };
@@ -27,11 +27,8 @@ export const selectedFilesSlice = createSlice({
     clearFiles(state) {
       state.files = [];
     },
-    setInitialPrompt(state, action: PayloadAction<string>) {
-      state.initialPrompt = action.payload;
-    },
-    clearInitialPrompt(state) {
-      state.initialPrompt = null;
+    setInitialQuery(state, action: PayloadAction<string>) {
+      state.initialQuery = action.payload;
     },
     setSelectedRepository(state, action: PayloadAction<string | null>) {
       state.selectedRepository = action.payload;
@@ -49,8 +46,7 @@ export const {
   addFile,
   removeFile,
   clearFiles,
-  setInitialPrompt,
-  clearInitialPrompt,
+  setInitialQuery,
   setSelectedRepository,
   clearSelectedRepository,
   setImportedProjectZip,

@@ -5,8 +5,7 @@
     "**/.server/**/*.ts",
     "**/.server/**/*.tsx",
     "**/.client/**/*.ts",
-    "**/.client/**/*.tsx",
-    ".react-router/types/**/*",
+    "**/.client/**/*.tsx"
   ],
   "compilerOptions": {
     "lib": [
@@ -16,12 +15,8 @@
     ],
     "target": "es2022",
     "types": [
-      "@react-router/node",
+      "@remix-run/node",
       "vite/client",
-    ],
-    "rootDirs": [
-      ".",
-      "./.react-router/types"
     ],
     "allowJs": true,
     "skipLibCheck": true,
