@@ -1,4 +1,4 @@
-import { AgentState } from "../agent-state";
+import AgentState from "../AgentState";
 import { OpenHandsObservationEvent } from "./base";
 
 export interface AgentStateChangeObservation
@@ -13,8 +13,9 @@ export interface CommandObservation extends OpenHandsObservationEvent<"run"> {
   source: "agent";
   extras: {
     command: string;
+    command_id: number;
+    exit_code: number;
     hidden?: boolean;
-    metadata: Record<string, unknown>;
   };
 }
 
@@ -51,33 +52,8 @@ export interface BrowseObservation extends OpenHandsObservationEvent<"browse"> {
   };
 }
 
-export interface WriteObservation extends OpenHandsObservationEvent<"write"> {
-  source: "agent";
-  extras: {
-    path: string;
-    content: string;
-  };
-}
-
-export interface ReadObservation extends OpenHandsObservationEvent<"read"> {
-  source: "agent";
-  extras: {
-    path: string;
-  };
-}
-
-export interface EditObservation extends OpenHandsObservationEvent<"edit"> {
-  source: "agent";
-  extras: {
-    path: string;
-  };
-}
-
 export interface ErrorObservation extends OpenHandsObservationEvent<"error"> {
   source: "user";
-  extras: {
-    error_id?: string;
-  };
 }
 
 export type OpenHandsObservation =
@@ -86,7 +62,4 @@ export type OpenHandsObservation =
   | IPythonObservation
   | DelegateObservation
   | BrowseObservation
-  | WriteObservation
-  | ReadObservation
-  | EditObservation
   | ErrorObservation;

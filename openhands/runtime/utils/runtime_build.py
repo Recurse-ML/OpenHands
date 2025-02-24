@@ -14,7 +14,6 @@ from jinja2 import Environment, FileSystemLoader
 
 import openhands
 from openhands import __version__ as oh_version
-from openhands.core.exceptions import AgentRuntimeBuildError
 from openhands.core.logger import openhands_logger as logger
 from openhands.runtime.builder import DockerRuntimeBuilder, RuntimeBuilder
 
@@ -69,6 +68,7 @@ def get_runtime_image_repo_and_tag(base_image: str) -> tuple[str, str]:
     Returns:
     - tuple[str, str]: The Docker repo and tag of the Docker image
     """
+
     if get_runtime_image_repo() in base_image:
         logger.debug(
             f'The provided image [{base_image}] is already a valid runtime image.\n'
@@ -111,10 +111,8 @@ def build_runtime_image(
     build_folder: str | None = None,
     dry_run: bool = False,
     force_rebuild: bool = False,
-    extra_build_args: List[str] | None = None,
 ) -> str:
     """Prepares the final docker build folder.
-
     If dry_run is False, it will also build the OpenHands runtime Docker image using the docker build folder.
 
     Parameters:
@@ -125,7 +123,6 @@ def build_runtime_image(
     - build_folder (str): The directory to use for the build. If not provided a temporary directory will be used
     - dry_run (bool): if True, it will only ready the build folder. It will not actually build the Docker image
     - force_rebuild (bool): if True, it will create the Dockerfile which uses the base_image
-    - extra_build_args (List[str]): Additional build arguments to pass to the builder
 
     Returns:
     - str: <image_repo>:<MD5 hash>. Where MD5 hash is the hash of the docker build folder
@@ -142,7 +139,6 @@ def build_runtime_image(
                 dry_run=dry_run,
                 force_rebuild=force_rebuild,
                 platform=platform,
-                extra_build_args=extra_build_args,
             )
             return result
 
@@ -154,7 +150,6 @@ def build_runtime_image(
         dry_run=dry_run,
         force_rebuild=force_rebuild,
         platform=platform,
-        extra_build_args=extra_build_args,
     )
     return result
 
@@ -167,7 +162,6 @@ def build_runtime_image_in_folder(
     dry_run: bool,
     force_rebuild: bool,
     platform: str | None = None,
-    extra_build_args: List[str] | None = None,
 ) -> str:
     runtime_image_repo, _ = get_runtime_image_repo_and_tag(base_image)
     lock_tag = f'oh_v{oh_version}_{get_hash_for_lock_files(base_image)}'
@@ -181,9 +175,7 @@ def build_runtime_image_in_folder(
 
     logger.info(f'Building image: {hash_image_name}')
     if force_rebuild:
-        logger.debug(
-            f'Force rebuild: [{runtime_image_repo}:{source_tag}] from scratch.'
-        )
+        logger.debug(f'Force rebuild: [{runtime_image_repo}:{source_tag}] from scratch.')
         prep_build_folder(
             build_folder,
             base_image,
@@ -199,7 +191,6 @@ def build_runtime_image_in_folder(
                 lock_tag,
                 versioned_tag,
                 platform,
-                extra_build_args=extra_build_args,
             )
         return hash_image_name
 
@@ -241,7 +232,6 @@ def build_runtime_image_in_folder(
             if build_from == BuildFromImageType.SCRATCH
             else None,
             platform=platform,
-            extra_build_args=extra_build_args,
         )
 
     return hash_image_name
@@ -347,9 +337,8 @@ def _build_sandbox_image(
     lock_tag: str,
     versioned_tag: str | None,
     platform: str | None = None,
-    extra_build_args: List[str] | None = None,
 ):
-    """Build and tag the sandbox image. The image will be tagged with all tags that do not yet exist."""
+    """Build and tag the sandbox image. The image will be tagged with all tags that do not yet exist"""
     names = [
         f'{runtime_image_repo}:{source_tag}',
         f'{runtime_image_repo}:{lock_tag}',
@@ -359,13 +348,10 @@ def _build_sandbox_image(
     names = [name for name in names if not runtime_builder.image_exists(name, False)]
 
     image_name = runtime_builder.build(
-        path=str(build_folder),
-        tags=names,
-        platform=platform,
-        extra_build_args=extra_build_args,
+        path=str(build_folder), tags=names, platform=platform
     )
     if not image_name:
-        raise AgentRuntimeBuildError(f'Build failed for image {names}')
+        raise RuntimeError(f'Build failed for image {names}')
 
     return image_name
 
