@@ -32,8 +32,7 @@ WORKSPACE_BASE=$(pwd)/workspace
 2. 将 `LLM_MODEL` 设置为你要使用的模型:
 
 ```bash
-LLM_MODEL="anthropic/claude-3-5-sonnet-20241022"
-
+LLM_MODEL="anthropic/claude-3-5-sonnet-20240620"
 ```
 
 3. 将 `LLM_API_KEY` 设置为你的 API 密钥:
@@ -47,16 +46,14 @@ LLM_API_KEY="sk_test_12345"
 ```bash
 docker run -it \
     --pull=always \
-    -e SANDBOX_RUNTIME_CONTAINER_IMAGE=docker.all-hands.dev/all-hands-ai/runtime:0.25-nikolaik \
     -e SANDBOX_USER_ID=$(id -u) \
     -e WORKSPACE_MOUNT_PATH=$WORKSPACE_BASE \
     -e LLM_API_KEY=$LLM_API_KEY \
     -e LLM_MODEL=$LLM_MODEL \
-    -e LOG_ALL_EVENTS=true \
     -v $WORKSPACE_BASE:/opt/workspace_base \
     -v /var/run/docker.sock:/var/run/docker.sock \
     --add-host host.docker.internal:host-gateway \
     --name openhands-app-$(date +%Y%m%d%H%M%S) \
-    docker.all-hands.dev/all-hands-ai/openhands:0.25 \
-    python -m openhands.core.main -t "write a bash script that prints hi" --no-auto-continue
+    ghcr.io/all-hands-ai/openhands:0.11 \
+    python -m openhands.core.main -t "write a bash script that prints hi"
 ```

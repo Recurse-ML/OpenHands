@@ -5,7 +5,7 @@ import {
   Outlet,
   Scripts,
   ScrollRestoration,
-} from "react-router";
+} from "@remix-run/react";
 import "./tailwind.css";
 import "./index.css";
 import React from "react";
