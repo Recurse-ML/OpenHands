@@ -10,8 +10,7 @@
     "plugin:@typescript-eslint/eslint-recommended",
     "plugin:@typescript-eslint/recommended",
     "plugin:react/recommended",
-    "plugin:react-hooks/recommended",
-    "plugin:@tanstack/query/recommended"
+    "plugin:react-hooks/recommended"
   ],
   "plugins": [
     "prettier"
@@ -73,7 +72,6 @@
             }
           }
         ],
-        "react/prop-types": "off",
         "react/no-array-index-key": "off",
         "react-hooks/exhaustive-deps": "off",
         "import/no-extraneous-dependencies": "off",

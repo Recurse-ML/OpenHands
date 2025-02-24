@@ -1,4 +1,4 @@
-import { BrowserPanel } from "#/components/features/browser/browser";
+import BrowserPanel from "#/components/Browser";
 
 function Browser() {
   return <BrowserPanel />;

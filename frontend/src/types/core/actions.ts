@@ -1,11 +1,10 @@
 import { OpenHandsActionEvent } from "./base";
-import { ActionSecurityRisk } from "#/state/security-analyzer-slice";
 
 export interface UserMessageAction extends OpenHandsActionEvent<"message"> {
   source: "user";
   args: {
     content: string;
-    image_urls: string[];
+    images_urls: string[];
   };
 }
 
@@ -13,7 +12,6 @@ export interface CommandAction extends OpenHandsActionEvent<"run"> {
   source: "agent";
   args: {
     command: string;
-    security_risk: ActionSecurityRisk;
     confirmation_state: "confirmed" | "rejected" | "awaiting_confirmation";
     thought: string;
     hidden?: boolean;
@@ -24,8 +22,8 @@ export interface AssistantMessageAction
   extends OpenHandsActionEvent<"message"> {
   source: "agent";
   args: {
-    thought: string;
-    image_urls: string[] | null;
+    content: string;
+    images_urls: string[] | null;
     wait_for_response: boolean;
   };
 }
@@ -34,7 +32,6 @@ export interface IPythonAction extends OpenHandsActionEvent<"run_ipython"> {
   source: "agent";
   args: {
     code: string;
-    security_risk: ActionSecurityRisk;
     confirmation_state: "confirmed" | "rejected" | "awaiting_confirmation";
     kernel_init_code: string;
     thought: string;
@@ -78,42 +75,24 @@ export interface BrowseInteractiveAction
   };
 }
 
-export interface FileReadAction extends OpenHandsActionEvent<"read"> {
+export interface AddTaskAction extends OpenHandsActionEvent<"add_task"> {
   source: "agent";
+  timeout: number;
   args: {
-    path: string;
-    thought: string;
-    security_risk: ActionSecurityRisk | null;
-    impl_source?: string;
-    view_range?: number[] | null;
-  };
-}
-
-export interface FileWriteAction extends OpenHandsActionEvent<"write"> {
-  source: "agent";
-  args: {
-    path: string;
-    content: string;
+    parent: string;
+    goal: string;
+    subtasks: unknown[];
     thought: string;
   };
 }
 
-export interface FileEditAction extends OpenHandsActionEvent<"edit"> {
+export interface ModifyTaskAction extends OpenHandsActionEvent<"modify_task"> {
   source: "agent";
+  timeout: number;
   args: {
-    path: string;
-    command?: string;
-    file_text?: string | null;
-    view_range?: number[] | null;
-    old_str?: string | null;
-    new_str?: string | null;
-    insert_line?: number | null;
-    content?: string;
-    start?: number;
-    end?: number;
+    task_id: string;
+    state: string;
     thought: string;
-    security_risk: ActionSecurityRisk | null;
-    impl_source?: string;
   };
 }
 
@@ -133,7 +112,6 @@ export type OpenHandsAction =
   | DelegateAction
   | BrowseAction
   | BrowseInteractiveAction
-  | FileReadAction
-  | FileEditAction
-  | FileWriteAction
+  | AddTaskAction
+  | ModifyTaskAction
   | RejectAction;

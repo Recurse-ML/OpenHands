@@ -5,9 +5,9 @@ from openai import OpenAI
 
 # ==================================================================================================
 # OPENAI
-# TODO: Move this to EventStream Actions when DockerRuntime is fully implemented
+# TODO: Move this to EventStream Actions when EventStreamRuntime is fully implemented
 # NOTE: we need to get env vars inside functions because they will be set in IPython
-# AFTER the agentskills is imported (the case for DockerRuntime)
+# AFTER the agentskills is imported (the case for EventStreamRuntime)
 # ==================================================================================================
 def _get_openai_api_key():
     return os.getenv('OPENAI_API_KEY', os.getenv('SANDBOX_ENV_OPENAI_API_KEY', ''))

@@ -1,9 +1,20 @@
 import React from "react";
-import { useRouteError } from "react-router";
-import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
-import { vscDarkPlus } from "react-syntax-highlighter/dist/esm/styles/prism";
-import { FileExplorer } from "#/components/features/file-explorer/file-explorer";
+import { useSelector } from "react-redux";
+import { json, useLoaderData, useRouteError } from "@remix-run/react";
+import toast from "react-hot-toast";
+import { RootState } from "#/store";
+import AgentState from "#/types/AgentState";
+import FileExplorer from "#/components/file-explorer/FileExplorer";
+import OpenHands from "#/api/open-hands";
+import { useSocket } from "#/context/socket";
+import CodeEditorCompoonent from "./code-editor-component";
 import { useFiles } from "#/context/files";
+import { EditorActions } from "#/components/editor-actions";
+
+export const clientLoader = async () => {
+  const token = localStorage.getItem("token");
+  return json({ token });
+};
 
 export function ErrorBoundary() {
   const error = useRouteError();
@@ -16,91 +27,83 @@ export function ErrorBoundary() {
   );
 }
 
-function getLanguageFromPath(path: string): string {
-  const extension = path.split(".").pop()?.toLowerCase();
-  switch (extension) {
-    case "js":
-    case "jsx":
-      return "javascript";
-    case "ts":
-    case "tsx":
-      return "typescript";
-    case "py":
-      return "python";
-    case "html":
-      return "html";
-    case "css":
-      return "css";
-    case "json":
-      return "json";
-    case "md":
-      return "markdown";
-    case "yml":
-    case "yaml":
-      return "yaml";
-    case "sh":
-    case "bash":
-      return "bash";
-    case "dockerfile":
-      return "dockerfile";
-    case "rs":
-      return "rust";
-    case "go":
-      return "go";
-    case "java":
-      return "java";
-    case "cpp":
-    case "cc":
-    case "cxx":
-      return "cpp";
-    case "c":
-      return "c";
-    case "rb":
-      return "ruby";
-    case "php":
-      return "php";
-    case "sql":
-      return "sql";
-    default:
-      return "text";
-  }
-}
+function CodeEditor() {
+  const { token } = useLoaderData<typeof clientLoader>();
+  const { runtimeActive } = useSocket();
+  const {
+    setPaths,
+    selectedPath,
+    modifiedFiles,
+    saveFileContent: saveNewFileContent,
+    discardChanges,
+  } = useFiles();
 
-function FileViewer() {
-  const [fileExplorerIsOpen, setFileExplorerIsOpen] = React.useState(true);
-  const { selectedPath, files } = useFiles();
+  const [errors, setErrors] = React.useState<{ getFiles: string | null }>({
+    getFiles: null,
+  });
 
-  const toggleFileExplorer = () => {
-    setFileExplorerIsOpen((prev) => !prev);
+  const agentState = useSelector(
+    (state: RootState) => state.agent.curAgentState,
+  );
+
+  React.useEffect(() => {
+    // only retrieve files if connected to WS to prevent requesting before runtime is ready
+    if (runtimeActive && token) {
+      OpenHands.getFiles(token)
+        .then(setPaths)
+        .catch(() => {
+          setErrors({ getFiles: "Failed to retrieve files" });
+        });
+    }
+  }, [runtimeActive, token]);
+
+  // Code editing is only allowed when the agent is paused, finished, or awaiting user input (server rules)
+  const isEditingAllowed = React.useMemo(
+    () =>
+      agentState === AgentState.PAUSED ||
+      agentState === AgentState.FINISHED ||
+      agentState === AgentState.AWAITING_USER_INPUT,
+    [agentState],
+  );
+
+  const handleSave = async () => {
+    if (selectedPath) {
+      const content = modifiedFiles[selectedPath];
+      if (content && token) {
+        try {
+          await OpenHands.saveFile(token, selectedPath, content);
+          saveNewFileContent(selectedPath);
+        } catch (error) {
+          toast.error("Failed to save file");
+        }
+      }
+    }
+  };
+
+  const handleDiscard = () => {
+    if (selectedPath) discardChanges(selectedPath);
   };
 
   return (
-    <div className="flex h-full bg-base relative">
-      <FileExplorer isOpen={fileExplorerIsOpen} onToggle={toggleFileExplorer} />
-      <div className="w-full h-full flex flex-col">
+    <div className="flex h-full w-full bg-neutral-900 relative">
+      <FileExplorer error={errors.getFiles} />
+      <div className="flex flex-col min-h-0 w-full">
         {selectedPath && (
           <div className="flex w-full items-center justify-between self-end p-2">
             <span className="text-sm text-neutral-500">{selectedPath}</span>
+            <EditorActions
+              onSave={handleSave}
+              onDiscard={handleDiscard}
+              isDisabled={!isEditingAllowed || !modifiedFiles[selectedPath]}
+            />
           </div>
         )}
-        {selectedPath && files[selectedPath] && (
-          <div className="p-4 flex-1 overflow-auto">
-            <SyntaxHighlighter
-              language={getLanguageFromPath(selectedPath)}
-              style={vscDarkPlus}
-              customStyle={{
-                margin: 0,
-                background: "#171717",
-                fontSize: "0.875rem",
-              }}
-            >
-              {files[selectedPath]}
-            </SyntaxHighlighter>
-          </div>
-        )}
+        <div className="flex grow items-center justify-center">
+          <CodeEditorCompoonent isReadOnly={!isEditingAllowed} />
+        </div>
       </div>
     </div>
   );
 }
 
-export default FileViewer;
+export default CodeEditor;
