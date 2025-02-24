@@ -2,16 +2,12 @@ import asyncio
 from functools import partial
 from typing import Any
 
-from litellm import acompletion as litellm_acompletion
+from litellm import completion as litellm_acompletion
 
 from openhands.core.exceptions import UserCancelledError
 from openhands.core.logger import openhands_logger as logger
-from openhands.llm.llm import (
-    LLM,
-    LLM_RETRY_EXCEPTIONS,
-    REASONING_EFFORT_SUPPORTED_MODELS,
-)
-from openhands.utils.shutdown_listener import should_continue
+from openhands.llm.llm import LLM, LLM_RETRY_EXCEPTIONS
+from openhands.runtime.utils.shutdown_listener import should_continue
 
 
 class AsyncLLM(LLM):
@@ -23,9 +19,7 @@ class AsyncLLM(LLM):
         self._async_completion = partial(
             self._call_acompletion,
             model=self.config.model,
-            api_key=self.config.api_key.get_secret_value()
-            if self.config.api_key
-            else None,
+            api_key=self.config.api_key,
             base_url=self.config.base_url,
             api_version=self.config.api_version,
             custom_llm_provider=self.config.custom_llm_provider,
@@ -46,7 +40,7 @@ class AsyncLLM(LLM):
             retry_multiplier=self.config.retry_multiplier,
         )
         async def async_completion_wrapper(*args, **kwargs):
-            """Wrapper for the litellm acompletion function that adds logging and cost tracking."""
+            """Wrapper for the litellm acompletion function."""
             messages: list[dict[str, Any]] | dict[str, Any] = []
 
             # some callers might send the model and messages directly
@@ -60,10 +54,6 @@ class AsyncLLM(LLM):
                 args = args[2:]
             elif 'messages' in kwargs:
                 messages = kwargs['messages']
-
-            # Set reasoning effort for models that support it
-            if self.config.model.lower() in REASONING_EFFORT_SUPPORTED_MODELS:
-                kwargs['reasoning_effort'] = self.config.reasoning_effort
 
             # ensure we work with a list of messages
             messages = messages if isinstance(messages, list) else [messages]
@@ -83,7 +73,7 @@ class AsyncLLM(LLM):
                         and self.config.on_cancel_requested_fn is not None
                         and await self.config.on_cancel_requested_fn()
                     ):
-                        return
+                        raise UserCancelledError('LLM request cancelled by user')
                     await asyncio.sleep(0.1)
 
             stop_check_task = asyncio.create_task(check_stopped())
@@ -94,15 +84,13 @@ class AsyncLLM(LLM):
 
                 message_back = resp['choices'][0]['message']['content']
                 self.log_response(message_back)
-
-                # log costs and tokens used
                 self._post_completion(resp)
 
                 # We do not support streaming in this method, thus return resp
                 return resp
 
             except UserCancelledError:
-                logger.debug('LLM request cancelled by user.')
+                logger.info('LLM request cancelled by user.')
                 raise
             except Exception as e:
                 logger.error(f'Completion Error occurred:\n{e}')

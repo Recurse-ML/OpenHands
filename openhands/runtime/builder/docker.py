@@ -1,16 +1,14 @@
 import datetime
 import os
 import subprocess
+import sys
 import time
 
 import docker
 
 from openhands import __version__ as oh_version
-from openhands.core.exceptions import AgentRuntimeBuildError
-from openhands.core.logger import RollingLogger
 from openhands.core.logger import openhands_logger as logger
 from openhands.runtime.builder.base import RuntimeBuilder
-from openhands.utils.term_color import TermColor, colorize
 
 
 class DockerRuntimeBuilder(RuntimeBuilder):
@@ -18,39 +16,25 @@ class DockerRuntimeBuilder(RuntimeBuilder):
         self.docker_client = docker_client
 
         version_info = self.docker_client.version()
-        server_version = version_info.get('Version', '').replace('-', '.')
-        if tuple(map(int, server_version.split('.')[:2])) < (18, 9):
-            raise AgentRuntimeBuildError(
-                'Docker server version must be >= 18.09 to use BuildKit'
-            )
+        server_version = version_info.get('Version', '')
+        if tuple(map(int, server_version.split('.'))) < (18, 9):
+            raise RuntimeError('Docker server version must be >= 18.09 to use BuildKit')
 
-        self.rolling_logger = RollingLogger(max_lines=10)
-
-    @staticmethod
-    def check_buildx():
-        """Check if Docker Buildx is available"""
-        try:
-            result = subprocess.run(
-                ['docker', 'buildx', 'version'], capture_output=True, text=True
-            )
-            return result.returncode == 0
-        except FileNotFoundError:
-            return False
+        self.max_lines = 10
+        self.log_lines = [''] * self.max_lines
 
     def build(
         self,
         path: str,
         tags: list[str],
-        platform: str | None = None,
-        extra_build_args: list[str] | None = None,
         use_local_cache: bool = False,
+        extra_build_args: list[str] | None = None,
     ) -> str:
         """Builds a Docker image using BuildKit and handles the build logs appropriately.
 
         Args:
             path (str): The path to the Docker build context.
             tags (list[str]): A list of image tags to apply to the built image.
-            platform (str, optional): The target platform for the build. Defaults to None.
             use_local_cache (bool, optional): Whether to use and update the local build cache. Defaults to True.
             extra_build_args (list[str], optional): Additional arguments to pass to the Docker build command. Defaults to None.
 
@@ -58,7 +42,7 @@ class DockerRuntimeBuilder(RuntimeBuilder):
             str: The name of the built Docker image.
 
         Raises:
-            AgentRuntimeBuildError: If the Docker server version is incompatible or if the build process fails.
+            RuntimeError: If the Docker server version is incompatible or if the build process fails.
 
         Note:
             This method uses Docker BuildKit for improved build performance and caching capabilities.
@@ -67,47 +51,16 @@ class DockerRuntimeBuilder(RuntimeBuilder):
         """
         self.docker_client = docker.from_env()
         version_info = self.docker_client.version()
-        server_version = version_info.get('Version', '').split('+')[0].replace('-', '.')
+        server_version = version_info.get('Version', '')
         if tuple(map(int, server_version.split('.'))) < (18, 9):
-            raise AgentRuntimeBuildError(
-                'Docker server version must be >= 18.09 to use BuildKit'
-            )
-
-        if not DockerRuntimeBuilder.check_buildx():
-            # when running openhands in a container, there might not be a "docker"
-            # binary available, in which case we need to download docker binary.
-            # since the official openhands app image is built from debian, we use
-            # debian way to install docker binary
-            logger.info(
-                'No docker binary available inside openhands-app container, trying to download online...'
-            )
-            commands = [
-                'apt-get update',
-                'apt-get install -y ca-certificates curl gnupg',
-                'install -m 0755 -d /etc/apt/keyrings',
-                'curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc',
-                'chmod a+r /etc/apt/keyrings/docker.asc',
-                'echo \
-                  "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian \
-                  $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | \
-                  tee /etc/apt/sources.list.d/docker.list > /dev/null',
-                'apt-get update',
-                'apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin',
-            ]
-            for cmd in commands:
-                try:
-                    subprocess.run(
-                        cmd, shell=True, check=True, stdout=subprocess.DEVNULL
-                    )
-                except subprocess.CalledProcessError as e:
-                    logger.error(f'Image build failed:\n{e}')
-                    logger.error(f'Command output:\n{e.output}')
-                    raise
-            logger.info('Downloaded and installed docker binary')
+            raise RuntimeError('Docker server version must be >= 18.09 to use BuildKit')
 
         target_image_hash_name = tags[0]
-        target_image_repo, target_image_source_tag = target_image_hash_name.split(':')
+        target_image_repo, target_image_hash_tag = target_image_hash_name.split(':')
         target_image_tag = tags[1].split(':')[1] if len(tags) > 1 else None
+
+        # Check if the image exists and pull if necessary
+        self.image_exists(target_image_hash_name)
 
         buildx_cmd = [
             'docker',
@@ -119,10 +72,6 @@ class DockerRuntimeBuilder(RuntimeBuilder):
             f'--tag={target_image_hash_name}',
             '--load',
         ]
-
-        # Include the platform argument only if platform is specified
-        if platform:
-            buildx_cmd.append(f'--platform={platform}')
 
         cache_dir = '/tmp/.buildx-cache'
         if use_local_cache and self._is_cache_usable(cache_dir):
@@ -138,9 +87,10 @@ class DockerRuntimeBuilder(RuntimeBuilder):
 
         buildx_cmd.append(path)  # must be last!
 
-        self.rolling_logger.start(
-            '================ DOCKER BUILD STARTED ================'
-        )
+        print('================ DOCKER BUILD STARTED ================')
+        if sys.stdout.isatty():
+            sys.stdout.write('\n' * self.max_lines)
+            sys.stdout.flush()
 
         try:
             process = subprocess.Popen(
@@ -168,12 +118,8 @@ class DockerRuntimeBuilder(RuntimeBuilder):
                 )
 
         except subprocess.CalledProcessError as e:
-            logger.error(f'Image build failed:\n{e}')  # TODO: {e} is empty
+            logger.error(f'Image build failed:\n{e}')
             logger.error(f'Command output:\n{e.output}')
-            if self.rolling_logger.is_enabled():
-                logger.error(
-                    'Docker build output:\n' + self.rolling_logger.all_lines
-                )  # Show the error
             raise
 
         except subprocess.TimeoutExpired:
@@ -206,14 +152,14 @@ class DockerRuntimeBuilder(RuntimeBuilder):
         # Check if the image is built successfully
         image = self.docker_client.images.get(target_image_hash_name)
         if image is None:
-            raise AgentRuntimeBuildError(
+            raise RuntimeError(
                 f'Build failed: Image {target_image_hash_name} not found'
             )
 
         tags_str = (
-            f'{target_image_source_tag}, {target_image_tag}'
+            f'{target_image_hash_tag}, {target_image_tag}'
             if target_image_tag
-            else target_image_source_tag
+            else target_image_hash_tag
         )
         logger.info(
             f'Image {target_image_repo} with tags [{tags_str}] built successfully'
@@ -240,9 +186,7 @@ class DockerRuntimeBuilder(RuntimeBuilder):
             return True
         except docker.errors.ImageNotFound:
             if not pull_from_repo:
-                logger.debug(
-                    f'Image {image_name} {colorize("not found", TermColor.WARNING)} locally'
-                )
+                logger.debug(f'Image {image_name} not found locally')
                 return False
             try:
                 logger.debug(
@@ -269,7 +213,7 @@ class DockerRuntimeBuilder(RuntimeBuilder):
                 logger.debug('Could not find image locally or in registry.')
                 return False
             except Exception as e:
-                msg = f'Image {colorize("could not be pulled", TermColor.ERROR)}: '
+                msg = 'Image could not be pulled: '
                 ex_msg = str(e)
                 if 'Not Found' in ex_msg:
                     msg += 'image not found in registry.'
@@ -279,10 +223,25 @@ class DockerRuntimeBuilder(RuntimeBuilder):
                 return False
 
     def _output_logs(self, new_line: str) -> None:
-        if not self.rolling_logger.is_enabled():
+        """Display the last 10 log_lines in the console (not for file logging).
+        This will create the effect of a rolling display in the console.
+
+        '\033[F'    moves the cursor up one line.
+        '\033[2K\r' clears the line and moves the cursor to the beginning of the line.
+        """
+        if not sys.stdout.isatty():
             logger.debug(new_line)
-        else:
-            self.rolling_logger.add_line(new_line)
+            return
+
+        self.log_lines.pop(0)
+        self.log_lines.append(new_line[:80])
+
+        sys.stdout.write('\033[F' * (self.max_lines))
+        sys.stdout.flush()
+
+        for line in self.log_lines:
+            sys.stdout.write('\033[2K' + line + '\n')
+            sys.stdout.flush()
 
     def _output_build_progress(
         self, current_line: dict, layers: dict, previous_layer_count: int
@@ -311,24 +270,19 @@ class DockerRuntimeBuilder(RuntimeBuilder):
                         100 if layers[layer_id]['status'] == 'Download complete' else 0
                     )
 
-            if self.rolling_logger.is_enabled():
-                self.rolling_logger.move_back(previous_layer_count)
+            if sys.stdout.isatty():
+                sys.stdout.write('\033[F' * previous_layer_count)
                 for lid, layer_data in sorted(layers.items()):
-                    self.rolling_logger.replace_current_line()
+                    sys.stdout.write('\033[2K\r')
                     status = layer_data['status']
                     progress = layer_data['progress']
                     if status == 'Download complete':
-                        self.rolling_logger.write_immediately(
-                            f'Layer {lid}: Download complete'
-                        )
+                        print(f'Layer {lid}: Download complete')
                     elif status == 'Already exists':
-                        self.rolling_logger.write_immediately(
-                            f'Layer {lid}: Already exists'
-                        )
+                        print(f'Layer {lid}: Already exists')
                     else:
-                        self.rolling_logger.write_immediately(
-                            f'Layer {lid}: {progress} {status}'
-                        )
+                        print(f'Layer {lid}: {progress} {status}')
+                sys.stdout.flush()
             elif percentage != 0 and (
                 percentage - layers[layer_id]['last_logged'] >= 10 or percentage == 100
             ):
@@ -341,7 +295,8 @@ class DockerRuntimeBuilder(RuntimeBuilder):
             logger.debug(current_line['status'])
 
     def _prune_old_cache_files(self, cache_dir: str, max_age_days: int = 7) -> None:
-        """Prune cache files older than the specified number of days.
+        """
+        Prune cache files older than the specified number of days.
 
         Args:
             cache_dir (str): The path to the cache directory.
@@ -365,7 +320,8 @@ class DockerRuntimeBuilder(RuntimeBuilder):
             logger.warning(f'Error during build cache pruning: {e}')
 
     def _is_cache_usable(self, cache_dir: str) -> bool:
-        """Check if the cache directory is usable (exists and is writable).
+        """
+        Check if the cache directory is usable (exists and is writable).
 
         Args:
             cache_dir (str): The path to the cache directory.

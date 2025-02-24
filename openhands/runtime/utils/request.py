@@ -1,59 +1,66 @@
-import json
-from typing import Any
+from typing import Any, Callable, Type
 
 import requests
-from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
+from requests.exceptions import ConnectionError, Timeout
+from tenacity import (
+    retry,
+    retry_if_exception,
+    retry_if_exception_type,
+    stop_after_delay,
+    wait_exponential,
+)
 
-from openhands.utils.http_session import HttpSession
 from openhands.utils.tenacity_stop import stop_if_should_exit
 
 
-class RequestHTTPError(requests.HTTPError):
-    """Exception raised when an error occurs in a request with details."""
-
-    def __init__(self, *args, detail=None, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.detail = detail
-
-    def __str__(self) -> str:
-        s = super().__str__()
-        if self.detail is not None:
-            s += f'\nDetails: {self.detail}'
-        return s
-
-
-def is_retryable_error(exception):
+def is_server_error(exception):
     return (
         isinstance(exception, requests.HTTPError)
-        and exception.response.status_code == 429
+        and exception.response.status_code >= 500
     )
 
 
-@retry(
-    retry=retry_if_exception(is_retryable_error),
-    stop=stop_after_attempt(3) | stop_if_should_exit(),
-    wait=wait_exponential(multiplier=1, min=4, max=60),
-)
+def is_404_error(exception):
+    return (
+        isinstance(exception, requests.HTTPError)
+        and exception.response.status_code == 404
+    )
+
+
+DEFAULT_RETRY_EXCEPTIONS = [
+    ConnectionError,
+    Timeout,
+]
+
+
 def send_request(
-    session: HttpSession,
+    session: requests.Session,
     method: str,
     url: str,
-    timeout: int = 10,
+    retry_exceptions: list[Type[Exception]] | None = None,
+    retry_fns: list[Callable[[Exception], bool]] | None = None,
+    timeout: int = 120,
     **kwargs: Any,
 ) -> requests.Response:
-    response = session.request(method, url, timeout=timeout, **kwargs)
-    try:
+    exceptions_to_catch = retry_exceptions or DEFAULT_RETRY_EXCEPTIONS
+    retry_condition = retry_if_exception_type(
+        tuple(exceptions_to_catch)
+    ) | retry_if_exception(is_server_error)
+    if retry_fns is not None:
+        for fn in retry_fns:
+            retry_condition |= retry_if_exception(fn)
+    # wait a few more seconds to get the timeout error from client side
+    kwargs['timeout'] = timeout + 10
+
+    @retry(
+        stop=stop_after_delay(timeout) | stop_if_should_exit(),
+        wait=wait_exponential(multiplier=1, min=4, max=60),
+        retry=retry_condition,
+        reraise=True,
+    )
+    def _send_request_with_retry():
+        response = session.request(method, url, **kwargs)
         response.raise_for_status()
-    except requests.HTTPError as e:
-        try:
-            _json = response.json()
-        except (requests.exceptions.JSONDecodeError, json.decoder.JSONDecodeError):
-            _json = None
-        finally:
-            response.close()
-        raise RequestHTTPError(
-            e,
-            response=e.response,
-            detail=_json.get('detail') if _json is not None else None,
-        ) from e
-    return response
+        return response
+
+    return _send_request_with_retry()

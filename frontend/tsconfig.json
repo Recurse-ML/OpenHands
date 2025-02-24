@@ -1,27 +1,10 @@
 {
-  "include": [
-    "**/*.ts",
-    "**/*.tsx",
-    "**/.server/**/*.ts",
-    "**/.server/**/*.tsx",
-    "**/.client/**/*.ts",
-    "**/.client/**/*.tsx",
-    ".react-router/types/**/*",
-  ],
   "compilerOptions": {
+    "target": "es5",
     "lib": [
       "dom",
       "dom.iterable",
-      "es2022"
-    ],
-    "target": "es2022",
-    "types": [
-      "@react-router/node",
-      "vite/client",
-    ],
-    "rootDirs": [
-      ".",
-      "./.react-router/types"
+      "esnext"
     ],
     "allowJs": true,
     "skipLibCheck": true,
@@ -31,17 +14,22 @@
     "forceConsistentCasingInFileNames": true,
     "noFallthroughCasesInSwitch": true,
     "module": "esnext",
-    "moduleResolution": "bundler",
+    "moduleResolution": "node",
     "resolveJsonModule": true,
     "isolatedModules": true,
-    "jsx": "react-jsx",
+    "noEmit": true,
+    "jsx": "react",
+    "types": ["vite/client", "vitest/globals"],
     "baseUrl": ".",
     "paths": {
-      "#/*": [
-        "./src/*"
-      ]
-    },
-    // Vite takes care of building everything, not tsc.
-    "noEmit": true
-  }
+      "#/*": ["./src/*"]
+    }
+  },
+  "include": [
+    "src",
+    "vite-env.d.ts",
+    "vite.config.ts",
+    "vitest.setup.ts",
+    "test-utils.tsx"
+  ]
 }

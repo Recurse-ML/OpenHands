@@ -4,6 +4,10 @@ __all__ = ['ActionType']
 
 
 class ActionTypeSchema(BaseModel):
+    INIT: str = Field(default='initialize')
+    """Initializes the agent. Only sent by client.
+    """
+
     MESSAGE: str = Field(default='message')
     """Represents a message.
     """
@@ -18,10 +22,6 @@ class ActionTypeSchema(BaseModel):
 
     WRITE: str = Field(default='write')
     """Writes the content to a file.
-    """
-
-    EDIT: str = Field(default='edit')
-    """Edits a file by providing a draft.
     """
 
     RUN: str = Field(default='run')
@@ -57,6 +57,10 @@ class ActionTypeSchema(BaseModel):
     NULL: str = Field(default='null')
 
     SUMMARIZE: str = Field(default='summarize')
+
+    ADD_TASK: str = Field(default='add_task')
+
+    MODIFY_TASK: str = Field(default='modify_task')
 
     PAUSE: str = Field(default='pause')
     """Pauses the task.

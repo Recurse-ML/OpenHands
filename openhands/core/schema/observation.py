@@ -10,8 +10,6 @@ class ObservationTypeSchema(BaseModel):
 
     WRITE: str = Field(default='write')
 
-    EDIT: str = Field(default='edit')
-
     BROWSE: str = Field(default='browse')
     """The HTML content of a URL
     """
@@ -43,9 +41,6 @@ class ObservationTypeSchema(BaseModel):
     AGENT_STATE_CHANGED: str = Field(default='agent_state_changed')
 
     USER_REJECTED: str = Field(default='user_rejected')
-
-    CONDENSE: str = Field(default='condense')
-    """Result of a condensation operation."""
 
 
 ObservationType = ObservationTypeSchema()

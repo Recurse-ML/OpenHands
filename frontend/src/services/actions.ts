@@ -1,32 +1,28 @@
+import { addAssistantMessage, addUserMessage } from "#/state/chatSlice";
+import { setCode, setActiveFilepath } from "#/state/codeSlice";
+import { appendInput } from "#/state/commandSlice";
+import { appendJupyterInput } from "#/state/jupyterSlice";
 import {
-  addAssistantMessage,
-  addAssistantAction,
-  addUserMessage,
-  addErrorMessage,
-} from "#/state/chat-slice";
-import { trackError } from "#/utils/error-handler";
-import { appendSecurityAnalyzerInput } from "#/state/security-analyzer-slice";
-import { setCode, setActiveFilepath } from "#/state/code-slice";
-import { appendJupyterInput } from "#/state/jupyter-slice";
-import { setCurStatusMessage } from "#/state/status-slice";
+  ActionSecurityRisk,
+  appendSecurityAnalyzerInput,
+} from "#/state/securityAnalyzerSlice";
+import { setCurStatusMessage } from "#/state/statusSlice";
+import { setRootTask } from "#/state/taskSlice";
 import store from "#/store";
-import ActionType from "#/types/action-type";
-import {
-  ActionMessage,
-  ObservationMessage,
-  StatusMessage,
-} from "#/types/message";
+import ActionType from "#/types/ActionType";
+import { ActionMessage, StatusMessage } from "#/types/Message";
+import { SocketMessage } from "#/types/ResponseType";
 import { handleObservationMessage } from "./observations";
-import { appendInput } from "#/state/command-slice";
+import { getRootTask } from "./taskService";
 
 const messageActions = {
   [ActionType.BROWSE]: (message: ActionMessage) => {
-    if (!message.args.thought && message.message) {
-      store.dispatch(addAssistantMessage(message.message));
-    }
+    store.dispatch(addAssistantMessage(message.message));
   },
   [ActionType.BROWSE_INTERACTIVE]: (message: ActionMessage) => {
-    if (!message.args.thought && message.message) {
+    if (message.args.thought) {
+      store.dispatch(addAssistantMessage(message.args.thought));
+    } else {
       store.dispatch(addAssistantMessage(message.message));
     }
   },
@@ -40,45 +36,100 @@ const messageActions = {
       store.dispatch(
         addUserMessage({
           content: message.args.content,
-          imageUrls:
-            typeof message.args.image_urls === "string"
-              ? [message.args.image_urls]
-              : message.args.image_urls,
+          imageUrls: [],
           timestamp: message.timestamp,
-          pending: false,
         }),
       );
     } else {
       store.dispatch(addAssistantMessage(message.args.content));
     }
   },
+  [ActionType.FINISH]: (message: ActionMessage) => {
+    store.dispatch(addAssistantMessage(message.message));
+  },
+  [ActionType.REJECT]: (message: ActionMessage) => {
+    store.dispatch(addAssistantMessage(message.message));
+  },
+  [ActionType.DELEGATE]: (message: ActionMessage) => {
+    store.dispatch(addAssistantMessage(message.message));
+  },
+  [ActionType.RUN]: (message: ActionMessage) => {
+    if (message.args.thought) {
+      store.dispatch(addAssistantMessage(message.args.thought));
+    }
+    if (
+      !message.args.is_confirmed ||
+      message.args.is_confirmed !== "rejected"
+    ) {
+      store.dispatch(appendInput(message.args.command));
+    }
+  },
   [ActionType.RUN_IPYTHON]: (message: ActionMessage) => {
-    if (message.args.confirmation_state !== "rejected") {
+    if (message.args.thought) {
+      store.dispatch(addAssistantMessage(message.args.thought));
+    }
+    if (
+      !message.args.is_confirmed ||
+      message.args.is_confirmed !== "rejected"
+    ) {
       store.dispatch(appendJupyterInput(message.args.code));
     }
   },
+  [ActionType.ADD_TASK]: () => {
+    getRootTask().then((fetchedRootTask) =>
+      store.dispatch(setRootTask(fetchedRootTask)),
+    );
+  },
+  [ActionType.MODIFY_TASK]: () => {
+    getRootTask().then((fetchedRootTask) =>
+      store.dispatch(setRootTask(fetchedRootTask)),
+    );
+  },
 };
 
+function getRiskText(risk: ActionSecurityRisk) {
+  switch (risk) {
+    case ActionSecurityRisk.LOW:
+      return "Low Risk";
+    case ActionSecurityRisk.MEDIUM:
+      return "Medium Risk";
+    case ActionSecurityRisk.HIGH:
+      return "High Risk";
+    case ActionSecurityRisk.UNKNOWN:
+    default:
+      return "Unknown Risk";
+  }
+}
+
 export function handleActionMessage(message: ActionMessage) {
-  if (message.args?.hidden) {
-    return;
-  }
-
-  if (message.action === ActionType.RUN) {
-    store.dispatch(appendInput(message.args.command));
-  }
-
   if ("args" in message && "security_risk" in message.args) {
     store.dispatch(appendSecurityAnalyzerInput(message));
   }
 
-  if (message.source === "agent") {
-    if (message.args && message.args.thought) {
+  if (
+    (message.action === ActionType.RUN ||
+      message.action === ActionType.RUN_IPYTHON) &&
+    message.args.is_confirmed === "awaiting_confirmation"
+  ) {
+    if (message.args.thought) {
       store.dispatch(addAssistantMessage(message.args.thought));
     }
-    // Need to convert ActionMessage to RejectAction
-    // @ts-expect-error TODO: fix
-    store.dispatch(addAssistantAction(message));
+    if (message.args.command) {
+      store.dispatch(
+        addAssistantMessage(
+          `Running this command now: \n\`\`\`\`bash\n${message.args.command}\n\`\`\`\`\nEstimated security risk: ${getRiskText(message.args.security_risk as unknown as ActionSecurityRisk)}`,
+        ),
+      );
+    } else if (message.args.code) {
+      store.dispatch(
+        addAssistantMessage(
+          `Running this code now: \n\`\`\`\`python\n${message.args.code}\n\`\`\`\`\nEstimated security risk: ${getRiskText(message.args.security_risk as unknown as ActionSecurityRisk)}`,
+        ),
+      );
+    } else {
+      store.dispatch(addAssistantMessage(message.message));
+    }
+    return;
   }
 
   if (message.action in messageActions) {
@@ -89,44 +140,29 @@ export function handleActionMessage(message: ActionMessage) {
 }
 
 export function handleStatusMessage(message: StatusMessage) {
-  if (message.type === "info") {
-    store.dispatch(
-      setCurStatusMessage({
-        ...message,
-      }),
-    );
-  } else if (message.type === "error") {
-    trackError({
-      message: message.message,
-      source: "chat",
-      metadata: { msgId: message.id },
-    });
-    store.dispatch(
-      addErrorMessage({
-        ...message,
-      }),
-    );
-  }
+  const msg = message.status == null ? "" : message.status.trim();
+  store.dispatch(
+    setCurStatusMessage({
+      ...message,
+      status: msg,
+    }),
+  );
 }
 
-export function handleAssistantMessage(message: Record<string, unknown>) {
-  if (message.action) {
-    handleActionMessage(message as unknown as ActionMessage);
-  } else if (message.observation) {
-    handleObservationMessage(message as unknown as ObservationMessage);
-  } else if (message.status_update) {
-    handleStatusMessage(message as unknown as StatusMessage);
+export function handleAssistantMessage(data: string | SocketMessage) {
+  let socketMessage: SocketMessage;
+
+  if (typeof data === "string") {
+    socketMessage = JSON.parse(data) as SocketMessage;
   } else {
-    const errorMsg = "Unknown message type received";
-    trackError({
-      message: errorMsg,
-      source: "chat",
-      metadata: { raw_message: message },
-    });
-    store.dispatch(
-      addErrorMessage({
-        message: errorMsg,
-      }),
-    );
+    socketMessage = data;
+  }
+
+  if ("action" in socketMessage) {
+    handleActionMessage(socketMessage);
+  } else if ("status" in socketMessage) {
+    handleStatusMessage(socketMessage);
+  } else {
+    handleObservationMessage(socketMessage);
   }
 }

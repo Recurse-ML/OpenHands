@@ -1,40 +1,27 @@
 from dataclasses import asdict
 from datetime import datetime
 
-from pydantic import BaseModel
-
 from openhands.events import Event, EventSource
 from openhands.events.observation.observation import Observation
 from openhands.events.serialization.action import action_from_dict
 from openhands.events.serialization.observation import observation_from_dict
 from openhands.events.serialization.utils import remove_fields
-from openhands.events.tool import ToolCallMetadata
 
 # TODO: move `content` into `extras`
-TOP_KEYS = [
-    'id',
-    'timestamp',
-    'source',
-    'message',
-    'cause',
-    'action',
-    'observation',
-    'tool_call_metadata',
-]
-UNDERSCORE_KEYS = ['id', 'timestamp', 'source', 'cause', 'tool_call_metadata']
+TOP_KEYS = ['id', 'timestamp', 'source', 'message', 'cause', 'action', 'observation']
+UNDERSCORE_KEYS = ['id', 'timestamp', 'source', 'cause']
 
-DELETE_FROM_TRAJECTORY_EXTRAS = {
+DELETE_FROM_MEMORY_EXTRAS = {
     'screenshot',
     'dom_object',
     'axtree_object',
+    'open_pages_urls',
     'active_page_index',
     'last_browser_action',
     'last_browser_action_error',
     'focused_element_bid',
     'extra_element_properties',
 }
-
-DELETE_FROM_MEMORY_EXTRAS = DELETE_FROM_TRAJECTORY_EXTRAS | {'open_pages_urls'}
 
 
 def event_from_dict(data) -> 'Event':
@@ -52,16 +39,8 @@ def event_from_dict(data) -> 'Event':
                 value = value.isoformat()
             if key == 'source':
                 value = EventSource(value)
-            if key == 'tool_call_metadata':
-                value = ToolCallMetadata(**value)
             setattr(evt, '_' + key, value)
     return evt
-
-
-def _convert_pydantic_to_dict(obj: BaseModel | dict) -> dict:
-    if isinstance(obj, BaseModel):
-        return obj.model_dump()
-    return obj
 
 
 def event_to_dict(event: 'Event') -> dict:
@@ -79,8 +58,6 @@ def event_to_dict(event: 'Event') -> dict:
                 d['timestamp'] = d['timestamp'].isoformat()
         if key == 'source' and 'source' in d:
             d['source'] = d['source'].value
-        if key == 'tool_call_metadata' and 'tool_call_metadata' in d:
-            d['tool_call_metadata'] = d['tool_call_metadata'].model_dump()
         props.pop(key, None)
     if 'security_risk' in props and props['security_risk'] is None:
         props.pop('security_risk')
@@ -90,23 +67,9 @@ def event_to_dict(event: 'Event') -> dict:
             d['timeout'] = event.timeout
     elif 'observation' in d:
         d['content'] = props.pop('content', '')
-
-        # props is a dict whose values can include a complex object like an instance of a BaseModel subclass
-        # such as CmdOutputMetadata
-        # we serialize it along with the rest
-        d['extras'] = {k: _convert_pydantic_to_dict(v) for k, v in props.items()}
-        # Include success field for CmdOutputObservation
-        if hasattr(event, 'success'):
-            d['success'] = event.success
+        d['extras'] = props
     else:
         raise ValueError('Event must be either action or observation')
-    return d
-
-
-def event_to_trajectory(event: 'Event') -> dict:
-    d = event_to_dict(event)
-    if 'extras' in d:
-        remove_fields(d['extras'], DELETE_FROM_TRAJECTORY_EXTRAS)
     return d
 
 
@@ -116,12 +79,13 @@ def event_to_memory(event: 'Event', max_message_chars: int) -> dict:
     d.pop('cause', None)
     d.pop('timestamp', None)
     d.pop('message', None)
-    d.pop('image_urls', None)
+    d.pop('images_urls', None)
 
     # runnable actions have some extra fields used in the BE/FE, which should not be sent to the LLM
     if 'args' in d:
         d['args'].pop('blocking', None)
-        d['args'].pop('confirmation_state', None)
+        d['args'].pop('keep_prompt', None)
+        d['args'].pop('is_confirmed', None)
 
     if 'extras' in d:
         remove_fields(d['extras'], DELETE_FROM_MEMORY_EXTRAS)
@@ -130,9 +94,9 @@ def event_to_memory(event: 'Event', max_message_chars: int) -> dict:
     return d
 
 
-def truncate_content(content: str, max_chars: int | None = None) -> str:
+def truncate_content(content: str, max_chars: int) -> str:
     """Truncate the middle of the observation content if it is too long."""
-    if max_chars is None or len(content) <= max_chars or max_chars < 0:
+    if len(content) <= max_chars:
         return content
 
     # truncate the middle and include a message to the LLM about it

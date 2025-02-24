@@ -1,5 +1,3 @@
-
-
 # Documentation Python
 
-La documentation apparaîtra ici après le déploiement.
+Les documents apparaîtront ici après le déploiement.
