@@ -1,4 +1,5 @@
-from openhands.memory.condenser import Condenser
-from openhands.memory.long_term_memory import LongTermMemory
+from openhands.memory.condenser import MemoryCondenser
+from openhands.memory.history import ShortTermHistory
+from openhands.memory.memory import LongTermMemory
 
-__all__ = ['LongTermMemory', 'Condenser']
+__all__ = ['LongTermMemory', 'ShortTermHistory', 'MemoryCondenser']

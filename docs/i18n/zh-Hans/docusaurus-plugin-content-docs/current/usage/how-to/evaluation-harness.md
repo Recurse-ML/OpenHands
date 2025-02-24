@@ -12,7 +12,7 @@
 ```toml
 [llm]
 # 重要：在此处添加您的 API 密钥，并将模型设置为您要评估的模型
-model = "claude-3-5-sonnet-20241022"
+model = "claude-3-5-sonnet-20240620"
 api_key = "sk-XXX"
 
 [llm.eval_gpt4_1106_preview_llm]
@@ -58,7 +58,7 @@ poetry run python ./openhands/core/main.py \
 
 ## OpenHands 如何工作
 
-OpenHands 的主要入口点在 `openhands/core/main.py` 中。以下是它的简化工作流程：
+OpenHands 的主要入口点在 `openhands/core/main.py` 中。以下是它工作原理的简化流程：
 
 1. 解析命令行参数并加载配置
 2. 使用 `create_runtime()` 创建运行时环境
@@ -73,7 +73,7 @@ OpenHands 的主要入口点在 `openhands/core/main.py` 中。以下是它的�
 
 ## 入门最简单的方法：探索现有基准
 
-我们鼓励您查看我们仓库的 [`evaluation/benchmarks/` 目录](https://github.com/All-Hands-AI/OpenHands/blob/main/evaluation/benchmarks)中提供的各种评估基准。
+我们鼓励您查看我们仓库的 [`evaluation/` 目录](https://github.com/All-Hands-AI/OpenHands/blob/main/evaluation)中提供的各种评估基准。
 
 要集成您自己的基准，我们建议从最接近您需求的基准开始。这种方法可以显著简化您的集成过程，允许您在现有结构的基础上进行构建并使其适应您的特定要求。
 
@@ -112,7 +112,7 @@ OpenHands 的主要入口点在 `openhands/core/main.py` 中。以下是它的�
    def get_config(instance: pd.Series, metadata: EvalMetadata) -> AppConfig:
        config = AppConfig(
            default_agent=metadata.agent_class,
-           runtime='docker',
+           runtime='eventstream',
            max_iterations=metadata.max_iterations,
            sandbox=SandboxConfig(
                base_container_image='your_container_image',
@@ -158,7 +158,7 @@ OpenHands 的主要入口点在 `openhands/core/main.py` 中。以下是它的�
            instruction=instruction,
            test_result=evaluation_result,
            metadata=metadata,
-           history=compatibility_for_eval_history_pairs(state.history),
+           history=state.history.compatibility_for_eval_history_pairs(),
            metrics=state.metrics.get() if state.metrics else None,
            error=state.last_error if state and state.last_error else None,
        )
@@ -257,11 +257,11 @@ def codeact_user_response(state: State | None) -> str:
         # 检查代理是否已尝试与用户对话 3 次，如果是，让代理知道它可以放弃
         user_msgs = [
             event
-            for event in state.history
+            for event in state.history.get_events()
             if isinstance(event, MessageAction) and event.source == 'user'
         ]
         if len(user_msgs) >= 2:
-            # 当代理已尝试 3 次时，让它知道可以放弃
+            # 让代理知道它在尝试 3 次后可以放弃
             return (
                 msg
                 + 'If you want to give up, run: <execute_bash> exit </execute_bash>.\n'
