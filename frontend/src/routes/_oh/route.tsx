@@ -3,13 +3,13 @@ import { useRouteError, isRouteErrorResponse, Outlet } from "react-router";
 import i18n from "#/i18n";
 import { useGitHubAuthUrl } from "#/hooks/use-github-auth-url";
 import { useIsAuthed } from "#/hooks/query/use-is-authed";
-import { useAuth } from "#/context/auth-context";
-import { useUserPrefs } from "#/context/user-prefs-context";
 import { useConfig } from "#/hooks/query/use-config";
 import { Sidebar } from "#/components/features/sidebar/sidebar";
 import { WaitlistModal } from "#/components/features/waitlist/waitlist-modal";
 import { AnalyticsConsentFormModal } from "#/components/features/analytics/analytics-consent-form-modal";
-import { SettingsModal } from "#/components/shared/modals/settings/settings-modal";
+import { useSettings } from "#/hooks/query/use-settings";
+import { useAuth } from "#/context/auth-context";
+import { useMigrateUserConsent } from "#/hooks/use-migrate-user-consent";
 
 export function ErrorBoundary() {
   const error = useRouteError();
@@ -44,59 +44,76 @@ export function ErrorBoundary() {
 }
 
 export default function MainApp() {
-  const { gitHubToken } = useAuth();
-  const { settings, settingsAreUpToDate } = useUserPrefs();
+  const { githubTokenIsSet } = useAuth();
+  const { data: settings } = useSettings();
+  const { migrateUserConsent } = useMigrateUserConsent();
 
-  const [consentFormIsOpen, setConsentFormIsOpen] = React.useState(
-    !localStorage.getItem("analytics-consent"),
-  );
-
-  const [aiConfigModalIsOpen, setAiConfigModalIsOpen] =
-    React.useState(!settingsAreUpToDate);
+  const [consentFormIsOpen, setConsentFormIsOpen] = React.useState(false);
 
   const config = useConfig();
-  const { data: isAuthed, isFetching: isFetchingAuth } = useIsAuthed();
+  const {
+    data: isAuthed,
+    isFetching: isFetchingAuth,
+    isError: authError,
+  } = useIsAuthed();
 
   const gitHubAuthUrl = useGitHubAuthUrl({
-    gitHubToken,
     appMode: config.data?.APP_MODE || null,
     gitHubClientId: config.data?.GITHUB_CLIENT_ID || null,
   });
 
   React.useEffect(() => {
-    if (settings.LANGUAGE) {
+    if (settings?.LANGUAGE) {
       i18n.changeLanguage(settings.LANGUAGE);
     }
-  }, [settings.LANGUAGE]);
+  }, [settings?.LANGUAGE]);
 
-  const isInWaitlist =
-    !isFetchingAuth && !isAuthed && config.data?.APP_MODE === "saas";
+  React.useEffect(() => {
+    const consentFormModalIsOpen =
+      settings?.USER_CONSENTS_TO_ANALYTICS === null;
+
+    setConsentFormIsOpen(consentFormModalIsOpen);
+  }, [settings]);
+
+  React.useEffect(() => {
+    // Migrate user consent to the server if it was previously stored in localStorage
+    migrateUserConsent({
+      handleAnalyticsWasPresentInLocalStorage: () => {
+        setConsentFormIsOpen(false);
+      },
+    });
+  }, []);
+
+  const userIsAuthed = !!isAuthed && !authError;
+  const renderWaitlistModal =
+    !isFetchingAuth && !userIsAuthed && config.data?.APP_MODE === "saas";
 
   return (
     <div
       data-testid="root-layout"
-      className="bg-root-primary p-3 h-screen md:min-w-[1024px] overflow-x-hidden flex flex-col md:flex-row gap-3"
+      className="bg-base p-3 h-screen md:min-w-[1024px] overflow-x-hidden flex flex-col md:flex-row gap-3"
     >
       <Sidebar />
 
-      <div className="h-[calc(100%-50px)] md:h-full w-full relative">
+      <div
+        id="root-outlet"
+        className="h-[calc(100%-50px)] md:h-full w-full relative"
+      >
         <Outlet />
       </div>
 
-      {isInWaitlist && (
-        <WaitlistModal ghToken={gitHubToken} githubAuthUrl={gitHubAuthUrl} />
+      {renderWaitlistModal && (
+        <WaitlistModal
+          ghTokenIsSet={githubTokenIsSet}
+          githubAuthUrl={gitHubAuthUrl}
+        />
       )}
 
       {config.data?.APP_MODE === "oss" && consentFormIsOpen && (
         <AnalyticsConsentFormModal
-          onClose={() => setConsentFormIsOpen(false)}
-        />
-      )}
-
-      {aiConfigModalIsOpen && (
-        <SettingsModal
-          onClose={() => setAiConfigModalIsOpen(false)}
-          data-testid="ai-config-modal"
+          onClose={() => {
+            setConsentFormIsOpen(false);
+          }}
         />
       )}
     </div>
